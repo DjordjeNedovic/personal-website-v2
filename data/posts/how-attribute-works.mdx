@@ -1,0 +1,119 @@
+---
+title: 'How Attributes Work in .NET: An MVC Filter Example'
+date: '2026-12-31'
+lastmod: '2026-12-31'
+tags: []
+draft: false
+summary: 'An attribute in .NET is only metadata. Use a simple MeasureTime example to see who reads it, when it runs, and how MVC measures request time.'
+images: ['/images/thumbnail/dotnet.png']
+---
+
+I always wanted to know how `[Attribute]` works, so I decided to build a small example.
+
+An attribute is only metadata. The compiler writes it into the `.dll`, and it stays there until something reads it. It does nothing on its own.
+
+## Custom attribute
+
+I create a class for a custom attribute that measures how long a request takes:
+
+```csharp
+using System.Diagnostics;
+using Microsoft.AspNetCore.Mvc.Filters;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+
+[AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, AllowMultiple = false)]
+public sealed class MeasureTimeAttribute : Attribute, IAsyncResourceFilter
+{
+    public int WarnAboveMs { get; set; }
+
+    public async Task OnResourceExecutionAsync(ResourceExecutingContext context, ResourceExecutionDelegate next)
+    {
+        var started = Stopwatch.GetTimestamp();
+
+        var executed = await next();   // model binding + action + writing the response
+
+        var elapsedMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        var level = WarnAboveMs > 0 && elapsedMs > WarnAboveMs ? LogLevel.Warning : LogLevel.Information;
+
+        context.HttpContext.RequestServices
+            .GetRequiredService<ILogger<MeasureTimeAttribute>>()
+            .Log(level, "{Action} took {ElapsedMs:F1} ms, failed: {Failed}",
+                context.ActionDescriptor.DisplayName, elapsedMs, executed.Exception is not null);
+    }
+}
+```
+
+A class becomes an attribute when it inherits from `Attribute`. If the request takes longer than `WarnAboveMs`, the log level is `Warning`. Otherwise, it is `Information`.
+
+With [AttributeUsage](https://learn.microsoft.com/en-us/dotnet/api/system.attributeusageattribute?view=net-10.0) we decide where and how the attribute can be used:
+
+- `AttributeTargets` says where we can put the attribute. You can find all the values in the [AttributeTargets documentation](https://learn.microsoft.com/en-us/dotnet/api/system.attributetargets?view=net-10.0).
+- `AllowMultiple` says if we can use the same attribute more than once in the same place.
+- `Inherited` says if the attribute also applies to derived classes and overridden methods. The default value is `true`.
+
+## Who calls the attribute
+
+`IAsyncResourceFilter` is an interface that MVC knows about. If an attribute implements it, MVC calls that attribute around the action.
+
+When MVC builds its list of actions, it checks the attributes on controllers and actions. If an attribute implements `IFilterMetadata`, MVC adds it to the list of filters. `IAsyncResourceFilter` inherits from that interface.
+
+## How to use it
+
+We add the attribute to a controller:
+
+```csharp
+[MeasureTime(WarnAboveMs = 500)]
+[ApiController]
+[Route("[controller]")]
+public class WeatherForecastController : ControllerBase
+```
+
+`app.MapControllers()` maps controller actions to endpoints, and the attributes go with them as metadata. The list of endpoints then looks something like this:
+
+```text
+DataSources
+└─ ControllerActionEndpointDataSource
+   └─ Endpoints [1]
+      └─ RouteEndpoint
+         ├─ DisplayName:     BlogWebApi.Controllers.WeatherForecastController.Get (BlogWebApi)
+         ├─ RoutePattern:    WeatherForecast
+         ├─ Order:           0
+         ├─ RequestDelegate: runs the Get() action
+         └─ Metadata:        MeasureTime, ApiController, Route, HttpGet, GET...
+```
+
+## What happens when a request arrives
+
+1. Routing chooses the endpoint for `GET /WeatherForecast`.
+2. `RequestDelegate` starts MVC, which calls our filter.
+3. The filter saves the start time and calls `next()`, which runs the action.
+4. When `next()` finishes, the filter calculates the time and writes a log.
+
+Here is the same process as a diagram:
+
+```text
+Authorization filters
+Resource filters               ← MeasureTime: start
+└─ Model binding
+   Action filters
+   └─ Get() action
+   Result filters
+   └─ Writing the response
+Resource filters               ← MeasureTime: end, log
+```
+
+`next()` is a delegate for everything inside the filter. The code before it runs before the action. The code after it runs when the response is already written. We do not measure middleware and authorization filters, because they run before our filter. You can read about the full order in the [ASP.NET Core filters documentation](https://learn.microsoft.com/en-us/aspnet/core/mvc/controllers/filters).
+
+## Result
+
+```text
+info: MeasureTimeAttribute[0]
+      BlogWebApi.Controllers.WeatherForecastController.Get (BlogWebApi) took 19.1 ms, failed: False
+```
+
+## Conclusion
+
+An attribute is only a record. The real work is done by the code that reads it. In our example, that is MVC. Without `IAsyncResourceFilter`, our attribute would still be in `Metadata`, but nothing would call it and there would be no log.
+
+If you want to read more about .NET in practice, see how we [replaced AutoMapper with extension methods](/posts/migrate-from-automapper).
