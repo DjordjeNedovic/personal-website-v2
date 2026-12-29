@@ -1,0 +1,119 @@
+---
+title: 'Kako rade atributi u .Net'
+date: '2026-12-31'
+lastmod: '2026-12-31'
+tags: []
+draft: false
+summary: 'Kako rade atributi u .net'
+images: ['/images/thumbnail/dotnet.png']
+---
+
+# Kako radi [Attribute]
+
+Uvek sam želeo da znam kako radi `[Attribute]`, pa sam rešio da napravim jednu pokaznu vežbu.
+
+Atribut je samo metapodatak. Kompajler ga upiše u `.dll` i tu stoji dok ga neko ne pročita. Sam ne radi ništa.
+
+## Custom atribut
+
+Kreiram klasu za custom atribut, koja meri trajanje zahteva:
+
+```cs
+using System.Diagnostics;
+using Microsoft.AspNetCore.Mvc.Filters;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+
+[AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, AllowMultiple = false)]
+public sealed class MeasureTimeAttribute : Attribute, IAsyncResourceFilter
+{
+    public int WarnAboveMs { get; set; }
+
+    public async Task OnResourceExecutionAsync(ResourceExecutingContext context, ResourceExecutionDelegate next)
+    {
+        var started = Stopwatch.GetTimestamp();
+
+        var executed = await next();   // model binding + akcija + upis odgovora
+
+        var elapsedMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        var level = WarnAboveMs > 0 && elapsedMs > WarnAboveMs ? LogLevel.Warning : LogLevel.Information;
+
+        context.HttpContext.RequestServices
+            .GetRequiredService<ILogger<MeasureTimeAttribute>>()
+            .Log(level, "{Action} trajao {ElapsedMs:F1} ms, greška: {Failed}",
+                context.ActionDescriptor.DisplayName, elapsedMs, executed.Exception is not null);
+    }
+}
+```
+
+Klasa postaje atribut kada nasledi `Attribute`. Ako zahtev traje duže od `WarnAboveMs`, log je `Warning`, inače `Information`.
+
+Pomoću [AttributeUsage](https://learn.microsoft.com/en-us/dotnet/api/system.attributeusageattribute?view=net-10.0) određujemo gde i kako atribut sme da se koristi:
+
+- `AttributeTargets` označava gde možemo da stavimo atribut. Lista svih vrednosti može se naći [ovde](https://learn.microsoft.com/en-us/dotnet/api/system.attributetargets?view=net-10.0).
+- `AllowMultiple` označava da li isti atribut može da se postavi više puta na isto mesto.
+- `Inherited` označava da li atribut važi i za izvedene klase i override metode. Podrazumevano je `true`.
+
+## Ko poziva atribut
+
+`IAsyncResourceFilter` je interfejs koji MVC prepoznaje. Atribut koji ga implementira MVC sam poziva oko akcije.
+
+Pri pravljenju modela akcija, MVC pregleda atribute kontrolera i akcija. One koji implementiraju `IFilterMetadata` stavi u listu filtera. `IAsyncResourceFilter` nasleđuje taj interfejs.
+
+## Upotreba
+
+Atribut dodajemo na kontroler:
+
+```cs
+[MeasureTime(WarnAboveMs = 500)]
+[ApiController]
+[Route("[controller]")]
+public class WeatherForecastController : ControllerBase
+```
+
+`app.MapControllers()` mapira akcije kontrolera u endpoint-e, a atributi idu uz njih kao metapodaci. Lista endpoint-a tada izgleda otprilike ovako:
+
+```
+DataSources
+└─ ControllerActionEndpointDataSource
+   └─ Endpoints [1]
+      └─ RouteEndpoint
+         ├─ DisplayName:     BlogWebApi.Controllers.WeatherForecastController.Get (BlogWebApi)
+         ├─ RoutePattern:    WeatherForecast
+         ├─ Order:           0
+         ├─ RequestDelegate: pokreće akciju Get()
+         └─ Metadata:        MeasureTime, ApiController, Route, HttpGet, GET...
+```
+
+## Šta se desi kad stigne zahtev
+
+1. Ruting izabere endpoint za `GET /WeatherForecast`.
+2. `RequestDelegate` pokrene MVC, koji pozove naš filter.
+3. Filter zapamti vreme i pozove `next()`, što izvrši akciju.
+4. Kad se `next()` završi, filter izračuna trajanje i upiše log.
+
+Ili vizuelno:
+
+```
+Authorization filteri
+Resource filteri               ← MeasureTime: start
+└─ Model binding
+   Action filteri
+   └─ Akcija Get()
+   Result filteri
+   └─ Upis odgovora
+Resource filteri               ← MeasureTime: kraj, log
+```
+
+`next()` je delegat za sve što je unutra. Kod pre njega radi pre akcije, a kod posle njega kad je odgovor upisan. Middleware i authorization filteri nisu izmereni, jer se izvršavaju pre našeg filtera.
+
+## Rezultat
+
+```
+info: MeasureTimeAttribute[0]
+      BlogWebApi.Controllers.WeatherForecastController.Get (BlogWebApi) trajao 19.1 ms, greška: False
+```
+
+## Zaključak
+
+Atribut je samo zapis, a posao radi onaj ko ga pročita. Ovde je to MVC. Bez `IAsyncResourceFilter` naš atribut bi i dalje stajao u `Metadata`, ali ga niko ne bi pozvao i loga ne bi bilo.
