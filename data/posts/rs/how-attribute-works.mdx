@@ -1,14 +1,12 @@
 ---
-title: 'Kako rade atributi u .Net'
+title: 'Kako rade atributi u .NET-u: primer sa MVC filterom'
 date: '2026-12-31'
 lastmod: '2026-12-31'
 tags: []
 draft: false
-summary: 'Kako rade atributi u .net'
+summary: 'Atribut u .NET-u je samo metapodatak. Na primeru MeasureTime atributa pogledaj ko ga čita, kada se izvršava i kako MVC meri trajanje zahteva.'
 images: ['/images/thumbnail/dotnet.png']
 ---
-
-# Kako radi [Attribute]
 
 Uvek sam želeo da znam kako radi `[Attribute]`, pa sam rešio da napravim jednu pokaznu vežbu.
 
@@ -18,7 +16,7 @@ Atribut je samo metapodatak. Kompajler ga upiše u `.dll` i tu stoji dok ga neko
 
 Kreiram klasu za custom atribut, koja meri trajanje zahteva:
 
-```cs
+```csharp
 using System.Diagnostics;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.Extensions.DependencyInjection;
@@ -50,7 +48,7 @@ Klasa postaje atribut kada nasledi `Attribute`. Ako zahtev traje duže od `WarnA
 
 Pomoću [AttributeUsage](https://learn.microsoft.com/en-us/dotnet/api/system.attributeusageattribute?view=net-10.0) određujemo gde i kako atribut sme da se koristi:
 
-- `AttributeTargets` označava gde možemo da stavimo atribut. Lista svih vrednosti može se naći [ovde](https://learn.microsoft.com/en-us/dotnet/api/system.attributetargets?view=net-10.0).
+- `AttributeTargets` označava gde možemo da stavimo atribut. Sve vrednosti su u [dokumentaciji za AttributeTargets](https://learn.microsoft.com/en-us/dotnet/api/system.attributetargets?view=net-10.0).
 - `AllowMultiple` označava da li isti atribut može da se postavi više puta na isto mesto.
 - `Inherited` označava da li atribut važi i za izvedene klase i override metode. Podrazumevano je `true`.
 
@@ -64,7 +62,7 @@ Pri pravljenju modela akcija, MVC pregleda atribute kontrolera i akcija. One koj
 
 Atribut dodajemo na kontroler:
 
-```cs
+```csharp
 [MeasureTime(WarnAboveMs = 500)]
 [ApiController]
 [Route("[controller]")]
@@ -73,7 +71,7 @@ public class WeatherForecastController : ControllerBase
 
 `app.MapControllers()` mapira akcije kontrolera u endpoint-e, a atributi idu uz njih kao metapodaci. Lista endpoint-a tada izgleda otprilike ovako:
 
-```
+```text
 DataSources
 └─ ControllerActionEndpointDataSource
    └─ Endpoints [1]
@@ -94,7 +92,7 @@ DataSources
 
 Ili vizuelno:
 
-```
+```text
 Authorization filteri
 Resource filteri               ← MeasureTime: start
 └─ Model binding
@@ -105,11 +103,11 @@ Resource filteri               ← MeasureTime: start
 Resource filteri               ← MeasureTime: kraj, log
 ```
 
-`next()` je delegat za sve što je unutra. Kod pre njega radi pre akcije, a kod posle njega kad je odgovor upisan. Middleware i authorization filteri nisu izmereni, jer se izvršavaju pre našeg filtera.
+`next()` je delegat za sve što je unutra. Kod pre njega radi pre akcije, a kod posle njega kad je odgovor upisan. Middleware i authorization filteri nisu izmereni, jer se izvršavaju pre našeg filtera. Ceo redosled opisuje [dokumentacija za filtere u ASP.NET Core-u](https://learn.microsoft.com/en-us/aspnet/core/mvc/controllers/filters).
 
 ## Rezultat
 
-```
+```text
 info: MeasureTimeAttribute[0]
       BlogWebApi.Controllers.WeatherForecastController.Get (BlogWebApi) trajao 19.1 ms, greška: False
 ```
@@ -117,3 +115,5 @@ info: MeasureTimeAttribute[0]
 ## Zaključak
 
 Atribut je samo zapis, a posao radi onaj ko ga pročita. Ovde je to MVC. Bez `IAsyncResourceFilter` naš atribut bi i dalje stajao u `Metadata`, ali ga niko ne bi pozvao i loga ne bi bilo.
+
+Ako te zanima još .NET-a u praksi, pročitaj kako smo [AutoMapper zamenili extension metodama](/posts/rs/migrate-from-automapper).
